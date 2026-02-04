@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express = require("express");
 const cors = require("cors");
-const Groq = require("groq-sdk");
+const { Ollama } = require("ollama");
 const { Pinecone } = require("@pinecone-database/pinecone");
 const path = require("path");
 
@@ -10,10 +10,8 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static('public'));
 
-// Initialize Groq client
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY
-});
+// Initialize Ollama client (self-hosted LLaMA)
+const ollama = new Ollama({ host: 'http://localhost:11434' });
 
 // Initialize Pinecone client
 const pinecone = new Pinecone({
@@ -33,24 +31,13 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Enhanced chat endpoint with Groq LLM
+// Enhanced chat endpoint with Self-Hosted LLaMA via Ollama
 app.post("/chat", async (req, res) => {
   try {
     const userQuestion = req.body.message;
 
     if (!userQuestion) {
       return res.status(400).json({ error: "Message is required" });
-    }
-
-    // Check if API key is configured
-    if (!process.env.GROQ_API_KEY) {
-      // Fallback to simple knowledge base if no API key
-      const result = knowledge.find(item =>
-        userQuestion.toLowerCase().includes(item.q)
-      );
-      return res.json({
-        reply: result ? result.a : "Please configure GROQ_API_KEY in .env file to use AI features."
-      });
     }
 
     // Search knowledge base for relevant context
@@ -65,26 +52,37 @@ ${relevantContext ? `\nHere is relevant information from the knowledge base:\n${
 
 Provide helpful, concise, and professional responses.`;
 
-    // Call Groq API with LLaMA model
-    const completion = await groq.chat.completions.create({
+    // Call self-hosted LLaMA via Ollama
+    const response = await ollama.chat({
+      model: 'llama3.2',
       messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userQuestion }
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userQuestion }
       ],
-      model: "llama-3.3-70b-versatile", // Using LLaMA 3.3 70B model
-      temperature: 0.7,
-      max_tokens: 1024,
+      stream: false
     });
 
-    const aiResponse = completion.choices[0]?.message?.content || "I apologize, but I couldn't generate a response.";
+    const aiResponse = response.message?.content || "I apologize, but I couldn't generate a response.";
 
     res.json({
       reply: aiResponse,
-      model: "llama-3.3-70b-versatile"
+      model: "llama3.2 (self-hosted)"
     });
 
   } catch (error) {
     console.error("Error in /chat endpoint:", error.message);
+    
+    // Fallback to knowledge base if Ollama is not running
+    if (error.message.includes('ECONNREFUSED') || error.message.includes('fetch failed')) {
+      const result = knowledge.find(item =>
+        req.body.message.toLowerCase().includes(item.q)
+      );
+      return res.json({
+        reply: result ? result.a : "Please install and run Ollama: https://ollama.com/download\nThen run: ollama pull llama3.2",
+        model: "fallback"
+      });
+    }
+    
     res.status(500).json({
       error: "An error occurred while processing your request",
       details: error.message
